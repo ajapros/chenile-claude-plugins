@@ -307,6 +307,7 @@ UI: build grids and filters from `columnMetadata`; put row actions from `allowed
 - **2.1.36 (in development):**
   - stm-cli moved out of workflow-utils into `ajapros/stm-cli`; `CLIHelper`/`CLIParams` stay.
   - JGen work since 2.1.35 ships as JGen 2.5.1.
+  - **Tenants in background threads:** chenile-core `org.chenile.core.tenant.TenantSupplier` (which tenants a background job visits; default `chenile.tenants`, else multi-datasource-utils' tenants, else none) and `TenantScope.run(tenant, work)` (sets the `ContextContainer` tenant and pins it on the thread); multi-datasource-utils' `TenantRoutingDataSource` routes by the pinned tenant first. `ValidateCopyHeaders`/`PopulateContextContainer` restore the caller's context after a call instead of clearing it.
   - **Unified event model:** new `chenile-trigger` (chenile-core); `chenile-scheduler` rebuilt on `SchedulerDefinition` + `ChenileScheduler` (launchers, `SchedulerInfo`, execution store removed; clustered Spring Boot Quartz); new `chenile-scheduler-db`; `chenile-filewatch` fires through `TriggerService`; process management drops `trigger-api`, `crontab-api`, `crontab-service` (admin API `/schedules`). ADR: chenile-others `docs/adr/0001-unified-chenile-events-and-scheduling.md`.
   - A **chenile-validation** framework is proposed (chenile-core `docs/adr/0001-chenile-validation.md`):
     - Jakarta Bean Validation plus external schemas;

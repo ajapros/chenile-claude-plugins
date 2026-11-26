@@ -298,6 +298,18 @@ behind a same-origin HTTPS proxy, and offers a Quartz cron builder on the Schedu
 
 ## Multi-tenancy, completion, chaining
 
+**Database per tenant (2.1.36).** multi-datasource-utils' `TenantRoutingDataSource` picks the tenant's database
+when a connection opens: the tenant pinned by chenile-core's `TenantScope` first, else the `ContextContainer`
+tenant. Background jobs visit the tenants of chenile-core's `TenantSupplier` (default `ConfiguredTenantSupplier`:
+`chenile.tenants`, else the `multiTenantTargetDataSources` keys, else none = single tenant, works without
+multi-datasource-utils) and run each as `tenantScope.run(tenant, …)`: `TenantAwareOutboxPoller`, the JDBC
+work-queue runner, chenile-scheduler-db's startup load, and every schedule fire (tenant kept in the Quartz job
+data). The pin keeps `REQUIRES_NEW` work inside a handler on the tenant's database even if a nested Chenile call
+changes the context (and the pipeline now restores, not clears, the caller's context). `EventTriggerService` pins
+the trigger's tenant, so schedules and file watch write to the right outbox. The outbox refuses a row whose
+`tenant_id` differs from the pinned tenant, and `requireTransaction` fails if the `JdbcTemplate`'s DataSource has no
+connection bound by the transaction manager (different DataSources would break receipt/effect atomicity).
+
 Tenant from `x-chenile-tenant-id`, persisted as `BaseJpaEntity.tenant`, propagated to sub-processes, worker
 context (the q-based starter sets it on every work message from `process.tenant`; listeners reject work with no
 tenant), trigger commands and completion events. A terminal process emits a transport-neutral
