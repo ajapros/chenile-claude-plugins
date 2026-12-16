@@ -1,6 +1,6 @@
 ---
 name: "chenile-process-management"
-description: "Reference knowledge of Chenile Process Management — the splitter/aggregator (map-reduce) orchestrator on Chenile's STM. Covers modules (process-api, process-service, chenile-outbox, process-delegate, the invm/q-based/jdbc worker starters, trigger-service on chenile-trigger, schedules from chenile-scheduler(-db) (2.1.36), process-admin-server, process-ui with its Schedules tab and cron builder), the state machine, lifecycle, typed process work listeners routed by serviceSelector (2.1.35) and their failure semantics, the queue work envelope, process definitions, the always-on durable outbox (intentionally JDBC, not JPA) with its five command types, triggers on the outbox, ResponseHeadersAware, the three idempotency guards, the management API, the data model and Liquibase, the jgen-generated server/worker deployment, multi-tenancy, config, and the Temporal comparison. Use when building, explaining, extending, reviewing, operating, or integrating with Chenile process management."
+description: "Reference knowledge of Chenile Process Management — the splitter/aggregator (map-reduce) orchestrator on Chenile's STM. Covers modules (process-api, process-service, chenile-outbox, process-delegate, the invm/q-based/jdbc worker starters, trigger and crontab modules, process-admin-server, process-ui with its cron builder), the state machine, lifecycle, typed process work listeners routed by serviceSelector (2.1.35) and their failure semantics, the queue work envelope, process definitions, the always-on durable outbox (intentionally JDBC, not JPA) with its five command types, triggers on the outbox, ResponseHeadersAware, the three idempotency guards, the management API, the data model and Liquibase, the jgen-generated server/worker deployment, multi-tenancy, config, and the Temporal comparison. Use when building, explaining, extending, reviewing, operating, or integrating with Chenile process management."
 ---
 
 # Chenile Process Management
@@ -49,26 +49,24 @@ the `chenile-jgen` skill. State diagram: `docs/puml/process-states.mermaid`, mat
   There is no separate process-utils module.
 - **invm-process-starter / q-based-process-starter / jdbc-process-starter** — three interchangeable worker
   launch strategies (`WorkerStarter` impls).
-- **Trigger contract (2.1.36: chenile-core's `chenile-trigger`, package `org.chenile.trigger`)** — `TriggerService`
-  = `trigger(TriggerInput)` + `status(String triggerId)`, with `TriggerInput`, `TriggerResult` (implements
-  `ResponseHeadersAware`), `TriggerStatus`, `TriggerHeaders`, `TriggerSources` and the shared input rules
-  (`TriggerRequests`). Its default `DirectTriggerService` (in memory) steps aside when `trigger-service` is present.
-  The old `trigger-api` module is removed. (No `TriggerObserver`.)
+- **trigger-api** — trigger contracts/DTOs (`TriggerService`, `TriggerInput`, `TriggerResult`,
+  `TriggerStatus`). `TriggerService` = `trigger(TriggerInput)` + `status(String triggerId)`. (No
+  `TriggerObserver` — removed.) `TriggerResult` implements `ResponseHeadersAware` (header-aware response).
 - **trigger-service** — `EventTriggerService` + `DispatchTriggerCommand` + `TriggerController`. Triggers are
   durable `DISPATCH_TRIGGER` outbox commands; there is NO `trigger_log` table and no separate trigger store.
-- **Schedules (2.1.36)** — chenile-others' `chenile-scheduler` (`SchedulerDefinition`, `ChenileScheduler`, JSON and
-  code) and `chenile-scheduler-db` (`SchedulerDefinitionEntity`, `ScheduleService`, `/schedule` REST). A fire calls
-  `TriggerService.trigger(...)`. `crontab-api` and `crontab-service` are removed; `chenile_crontab` is unused.
-- **process-admin-server** — runnable Spring Boot host bundling controllers, trigger-service + chenile-scheduler-db, the
+- **crontab-api / crontab-service** (formerly one `crontab-trigger` module) — durable Quartz crontabs on
+  `chenile-scheduler`; `CrontabReader` with DB (`CrontabRepository`) and JSON (`JsonCrontabRepository`) backends,
+  plus `CrontabValidator`. `CrontabScheduler` fires `TriggerService.trigger(...)`.
+- **process-admin-server** — runnable Spring Boot host bundling controllers, trigger + crontab modules, the
   **in-VM** starter, the management API, and the scheduler. By design it ships no business workers (a
   `START_WORKER` no-ops, so a leaf sits in EXECUTING); it runs the engine/API/scheduler, and production
   deployments are generated with the `chenile-process-management` jgen blueprint (server + Kafka worker-listener
   + worker JARs). It depends on `invm-process-starter`, not `jdbc-process-starter`.
-- **process-ui** — React + Vite administrator console consuming the management API. The Schedules tab's form has a
+- **process-ui** — React + Vite administrator console consuming the management API. The crontab form has a
   Quartz cron-expression builder (interval / hourly / daily / weekdays / weekly / monthly → e.g.
   `0 0/5 * * * ?`, `0 30 9 ? * MON-FRI`); the generated expression stays editable.
 
-`trigger-service` and `chenile-scheduler-db` are optional in `process-service`; applications select them
+`trigger-service` and the crontab modules are optional in `process-service`; applications select them
 explicitly. There is no `chenile-logger` module.
 
 ## Domain model
@@ -111,7 +109,7 @@ only when the split is finalized **and** every child reported back.
 ## Lifecycle
 
 ```
-Trigger (a schedule, a file, or any adapter)
+Trigger (crontab or any adapter)
   -> TriggerService.trigger(TriggerInput)   [enqueues a durable DISPATCH_TRIGGER outbox command; commits
                                              acceptance in a REQUIRES_NEW tx, returns the outbox row id]
   -> outbox dispatcher later runs DispatchTriggerCommand.dispatch
@@ -142,13 +140,22 @@ correlation only; dedup of repeated activations is the trigger/outbox layer's jo
 `WorkerStarter` (same `ProcessDef.config` map, copied, for every worker type): `SPLIT_PENDING`→`SPLITTER`,
 `EXECUTING`→`EXECUTOR`, `AGGREGATION_PENDING`→`AGGREGATOR`. Three `WorkerStarter` impls: **in-VM**
 (`EventProcessor.handleEvent`), **queue-based** (`QueueBasedProcessStarter` → `ChenilePub.asyncPublish` to a
-topic from `execDef.get("queue")`), **JDBC** (durable `chenile_process_work_item`: idempotency key,
+topic from `execDef.get("queue")`, or from a topic template), **JDBC** (durable `chenile_process_work_item`: idempotency key,
 `FOR UPDATE SKIP LOCKED`, lease, attempt/retry, `DEAD`; a runner polls — production-grade, KEDA-scalable).
 
 Queue message (2.1.35): `start()` publishes a **`WorkListenerInput` JSON envelope** `{processId, dispatchId,
 payload, execDef}` (payload = the process input as a JSON tree) with headers: every `x-` context header, the
 tenant `x-chenile-tenant-id` set explicitly from `process.tenant`, and **`processType`** + **`workerType`**.
 `headers(WorkerDto)` is a protected extension point. The old `WorkerDto` body survives as `start1()` (legacy).
+
+**Per-client topics (topic template):** `new QueueBasedProcessStarter("work-%{x-chenile-tenant-id}")` names the topic
+from the current context headers via `StrSubstitutor.replaceHeaderKeysInTemplate(template, "%")` (syntax `%{header}`);
+the outbox boundary installs the process's tenant before `START_WORKER` runs. With a template, `config.queue` is
+ignored. The stock `QueueBasedProcessStarterConfiguration` builds the starter with no template, so a host declares
+its own `@Primary` `QueueBasedProcessStarter` bean (`StartWorkerCommand` takes `ObjectProvider<WorkerStarter>`
+`.getIfAvailable()`, so two beans need `@Primary`). Purpose: one topic and one worker deployment per client, so a
+client's large run cannot delay others (no noisy neighbour). The jgen blueprint's `topicPerClient` input generates
+this (see the jgen section).
 
 Workers (typed listeners) autowire `ProcessManagerClient` and report back via
 `splitDone`/`splitPartiallyDone`/`doneSuccessfully`/`aggregationDone`; their own failures become the matching
@@ -161,7 +168,7 @@ Workers (typed listeners) autowire `ProcessManagerClient` and report back via
 Resolved via `IProcessConfigurator.findByName`; source chosen by `chenile.process.configurator` = `json`
 (default, `def.json`) or `database` (`process_definition` table). `ProcessConfigurator.read(stream,
 documentType)` supports a typed subclass of `Processes` with a `validate(...)` hook for extended definition
-documents. (jgen's process blueprint feeds this a native `processMap` spec plus a separate `scheduleSpec`.)
+documents. (jgen's process blueprint feeds this a native `processMap` spec plus a separate `cronSpec`.)
 `ProcessDefinitionService` (process-api; create/update/retrieve/findAll) is the edit path: it validates
 predecessor-chain and parent-hierarchy cycles and invalidates the configurator cache after commit; JSON-backed
 deployments are read-only. Definitions are **global** (keyed by process type, not tenant).
@@ -216,8 +223,8 @@ Durable delivery is at-least-once; correctness rests on three separate guards:
 1. **Enqueue de-duplication — outbox `idempotency_key` (unique).** Stops the same consequence being enqueued
    twice. **This is also the trigger idempotency guard** now that triggers are outbox commands: a trigger's
    key is `trigger:<id>` (unique, not deduped) when the caller gives no `idempotencyKey`, or
-   `trigger:<sha256(tenant, eventId, idempotencyKey)>` when they do; a **schedule** sets
-   `idempotencyKey = "schedule:<id>:<scheduledFireTime>"`, so a fire from several nodes is deduped here.
+   `trigger:<sha256(tenant, eventId, idempotencyKey)>` when they do; **cron** sets
+   `idempotencyKey = "crontab:<crontabId>:<quartzFireInstanceId>"`, so each fire instance is deduped here.
 2. **Claim-token fencing — `claim_token` + lease (`FOR UPDATE SKIP LOCKED`).** Exactly one winning claimant
    per attempt; a reclaimed row's loser cannot ack/fail/keep its effect.
 3. **Effect-level idempotency — `checkIdempotency(consumer, key)` against `chenile_process_receipt`.** THE
@@ -272,13 +279,11 @@ object owns its headers with no servlet dependency and the same contract works f
 points. Reach for it (instead of hand-building a `ResponseEntity`) whenever a Chenile response needs to carry
 HTTP headers such as `Location`, `ETag`, or `Content-Disposition`.
 
-Schedules (2.1.36) are chenile-others' `chenile-scheduler` + `chenile-scheduler-db` (table `chenile_schedule`).
-`ChenileScheduler.fire` builds a `TriggerInput` with source `CRON`, `idempotencyKey =
-"schedule:<id>:<scheduledFireTime>"`, `eventId = definition.eventId`, `payload = definition.payload`, and headers
-`x-chenile-schedule-id`, `x-chenile-scheduled-fire-time`, `x-chenile-fire-time`, tenant and the definition's x-
-headers. Quartz syntax with seconds; Spring Boot Quartz, in memory or clustered (JDBC job store, `clustered`
-profile in generated servers); the Quartz job holds only the schedule id and a stored schedule is re-read from the
-database on fire. File watch fires the same way with source `FILE`.
+`crontab-service` ships durable Quartz crontabs (`chenile_crontab`). `CrontabScheduler.fire` builds a
+`TriggerInput` with `idempotencyKey = "crontab:<id>:<fireInstanceId>"`, `eventId = crontab.eventName`,
+headers including `x-chenile-trigger-source=CRON`, `x-chenile-crontab-id`, Quartz fire details, and
+`payload = crontab.eventPayloadJson`. Schedules from DB or classpath JSON (`JsonCrontabRepository`), validated
+by `CrontabValidator`; Quartz syntax with seconds; single scheduler owner.
 
 ## Management API and admin console
 
@@ -286,36 +291,29 @@ Optional admin API at `/process-management/api` (`ProcessManagementController`, 
 `chenile.process.management.enabled=true`), plain JSON DTOs. Endpoints: `GET /info`; paginated
 `GET /processes` + `GET /processes/{id}` (returns `{ "process": ... }`); `GET /executions` — **trigger history
 as a filtered view of `DISPATCH_TRIGGER` outbox rows** (via `ProcessOutboxRepository.findCommands/findByIds`),
-filters `triggerId`, `scheduleId` (the `x-chenile-schedule-id` header), `status`, `page`, `size`, returns
-`TriggerStatus`; `GET`/`POST`/`PUT` `/schedules` (saved through `ScheduleService`; `/info` reports `schedulesAvailable`); `POST /triggers`; `GET`/`POST`/`PUT` `/definitions` +
+filters `triggerId`, `crontabId` (from the command's context JSON), `status`, `page`, `size`, returns
+`TriggerStatus`; `GET`/`POST`/`PUT` `/crontabs`; `POST /triggers`; `GET`/`POST`/`PUT` `/definitions` +
 `POST /definitions/refresh`; `GET /trace?processId=…|triggerId=…` (tenant-scoped causal graph,
 `PROCESS_CREATE`/`SUBPROCESS`/`SUCCESSOR` edges, refuses >1000 nodes with 413). Auth (`ManagementApiFilter`):
 `X-Process-Management-Key` (constant-time compare, ≥32 chars) + `x-chenile-tenant-id`; key administers ALL
 tenants; with `protect-all-http-routes=true` guards `/*`. `process-admin-server` packages this as a runnable
 host (fails fast without key/protection/PG outside `dev`; `ddl-auto=validate`, `sql.init.mode=never`; defaults
 DB configurator + in-VM worker delivery, ships no business workers; binds `127.0.0.1`). `process-ui` keeps the key in memory,
-behind a same-origin HTTPS proxy, and offers a Quartz cron builder on the Schedules form. See `docs/process-management-ui.md`.
+behind a same-origin HTTPS proxy, and offers a Quartz cron builder on the crontab form. See `docs/process-management-ui.md`.
 
 ## Multi-tenancy, completion, chaining
-
-**Database per tenant (2.1.36).** multi-datasource-utils' `TenantRoutingDataSource` picks the tenant's database
-when a connection opens: the tenant pinned by chenile-core's `TenantScope` first, else the `ContextContainer`
-tenant. Background jobs visit the tenants of chenile-core's `TenantSupplier` (default `ConfiguredTenantSupplier`:
-`chenile.tenants`, else the `multiTenantTargetDataSources` keys, else none = single tenant, works without
-multi-datasource-utils) and run each as `tenantScope.run(tenant, …)`: `TenantAwareOutboxPoller`, the JDBC
-work-queue runner, chenile-scheduler-db's startup load, and every schedule fire (tenant kept in the Quartz job
-data). The pin keeps `REQUIRES_NEW` work inside a handler on the tenant's database even if a nested Chenile call
-changes the context (and the pipeline now restores, not clears, the caller's context). `EventTriggerService` pins
-the trigger's tenant, so schedules and file watch write to the right outbox. The outbox refuses a row whose
-`tenant_id` differs from the pinned tenant, and `requireTransaction` fails if the `JdbcTemplate`'s DataSource has no
-connection bound by the transaction manager (different DataSources would break receipt/effect atomicity).
 
 Tenant from `x-chenile-tenant-id`, persisted as `BaseJpaEntity.tenant`, propagated to sub-processes, worker
 context (the q-based starter sets it on every work message from `process.tenant`; listeners reject work with no
 tenant), trigger commands and completion events. A terminal process emits a transport-neutral
 `ProcessCompletedEvent` (`generatedAt` from terminal `stateEntryTime`). No completion snapshot table:
 `EMIT_COMPLETED` publishes `ProcessCompleted` (the framework-chaining subscriber creates successors) without
-persisting a history row. Completion is read from the process's terminal status + state-entry time; cycles
+persisting a history row. Every terminal process (children too) emits it, with `successful = (state == PROCESSED)`.
+**Chaining starts successors only when `successful` is true** (`ProcessManagerImpl.startSuccessors` returns early
+otherwise, changed Dec 2026 after 2.1.37's upgrade commit): a predecessor ending `PROCESSED_WITH_ERRORS` stops the chain,
+while other `ProcessCompleted` subscribers still receive the event. Tests: `ProcessManagerCompletionTest`
+(`failedCompletionStartsNoSuccessor`), `DurableProcessIntegrationTest.deadWorkerUsesItsJsonPayloadToCompensateTheProcess`
+(asserts no successor). Completion is read from the process's terminal status + state-entry time; cycles
 rejected.
 
 ## Data model (tables)
@@ -347,9 +345,8 @@ Reference DB: PostgreSQL.
   `updated_at`, `finished_at`, `error_message`. Indexes `(status, visible_after, locked_until)`, `(process_id)`.
 - `chenile_process_receipt` (SQL): effect-level idempotency ledger behind `checkIdempotency(consumer, key)`;
   PK `(consumer, receipt_key)`, `received_at`. Append-only; prune on a retention horizon.
-- `chenile_schedule` (entity `SchedulerDefinitionEntity`, chenile-scheduler-db): `name` unique per tenant,
-  `cron_expression`, `timezone`, `event_id`, `payload`, `enabled`, `description` (+ base); headers in
-  `chenile_schedule_header`. Liquibase context `chenile-scheduler-db` (included by process-admin-server's master).
+- `chenile_crontab` (entity `Crontab`): `name` UNIQUE, `enabled` (indexed), `cron_expression`, `timezone`,
+  `event_name`, `headers_json`, `event_payload_json` (+ base).
 
 **Removed tables**: `trigger_log` (triggers now live in `chenile_process_outbox` as `DISPATCH_TRIGGER`),
 `chenile_trigger_execution` (older), `chenile_process_completion_event` (completion derived from terminal
@@ -368,7 +365,7 @@ host includes `jdbc-process-starter`'s own `chenile-process-work.changelog.xml`)
 unless a host adds the dependency and sets `spring.liquibase.change-log` (+ contexts): `chenile-process-jdbc`
 (work, only for JDBC hosts), `chenile-process-outbox` (outbox + receipt), `chenile-process-history`
 (process_table indexes + drop retired completion table), `chenile-process-reference` (process_definition). Guarded preconditions (`onFail=MARK_RAN`). STM/base-entity
-tables (`process_table`, `subprocess_error`) are left to Hibernate or `liquibase diff`.
+tables (`process_table`, `subprocess_error`, `chenile_crontab`) are left to Hibernate or `liquibase diff`.
 (There is no longer a trigger_log changeset.)
 
 ## Deployment topology (server + worker mini monoliths)
@@ -376,7 +373,7 @@ tables (`process_table`, `subprocess_error`) are left to Hibernate or `liquibase
 Production runs as ≥2 Chenile mini monoliths, scalable to more (`docs/deployment.md`):
 
 - **Process Manager Server** (the brain): packages `process-service`, the always-on `chenile-outbox`, one
-  `WorkerStarter` (preferably the **q-based** one), `trigger-service` + `chenile-scheduler-db`, the management API /
+  `WorkerStarter` (preferably the **q-based** one), `trigger-service` + `crontab-service`, the management API /
   UI. Owns the one PostgreSQL datasource and the outbox poller. Dispatches work; exposes `ProcessManager` over
   HTTP (Chenile service `processService`) for worker callbacks.
 - **Process Manager Worker** (the muscle): packages `process-delegate` (the `ProcessManagerClient` proxy +
@@ -394,7 +391,11 @@ the body selector types the payload → work runs → HTTP callback
 (`splitDone`/`doneSuccessfully`/`aggregationDone`) → STM advances → repeats to terminal → `EMIT_COMPLETED`
 chains successors. Scale by adding worker monoliths/instances (per-process-type topics, KEDA on queue depth);
 the one server is replicated for availability, not throughput. This whole deployment is scaffolded by the
-**`chenile-process-management`** jgen blueprint (2.1.35) — which composes `minimonolith` +
+**`chenile-process-management`** jgen blueprint (2.1.35; input `topicPerClient`, default `n`: when `y`,
+`ProcessDeploymentPlan` sets `workTopicTemplate = <workTopic>-%{x-chenile-tenant-id}`, rejects definitions with their
+own `config.queue`, the server config gets a `@Primary QueueBasedProcessStarter perClientWorkerStarter()`, and
+`run-workers.sh` takes `PROCESS_WORK_CLIENT=<tenant>` to bind only `<workTopic>-<tenant>` to the `<workTopic>` event via
+`SPRING_APPLICATION_JSON`, in consumer group `<app>-workers-<tenant>`) — which composes `minimonolith` +
 **`chenile-process-worker-set`** to emit `<app>Server`, `<app>Worker` (headless Kafka `worker-listener`),
 per-definition worker JARs, and an optional registry — over Kafka transport. The stock `process-admin-server`
 uses the in-VM starter and ships no workers; use the blueprint for a real deployment. See the `chenile-jgen`
@@ -501,7 +502,7 @@ trace graph). Anchor: Chenile ≈ Step Functions / transactional-outbox saga; Te
   `TriggerResult` → `Location`), so controllers don't hand-build `ResponseEntity` headers.
 - **No `trigger_log`, no `TriggerObserver`, no separate trigger table.** A trigger is a `DISPATCH_TRIGGER`
   outbox command (`process_id` null). Trigger idempotency IS the outbox `idempotency_key` guard
-  (`trigger:…`; schedules submit `schedule:<id>:<scheduledFireTime>`). `status`/`/executions` read `DISPATCH_TRIGGER` rows.
+  (`trigger:…` / `crontab:<id>:<fireInstanceId>`). `status`/`/executions` read `DISPATCH_TRIGGER` rows.
 - `TriggerService.trigger` commits durable acceptance in a REQUIRES_NEW tx and returns the outbox row id;
   execution is the dispatcher's job. `POST /trigger` → 202 + `Location /trigger/{id}`.
 - The three idempotency guards are distinct: outbox `idempotency_key` (enqueue de-dup, incl triggers),
@@ -540,4 +541,3 @@ trace graph). Anchor: Chenile ≈ Step Functions / transactional-outbox saga; Te
   `chenile-process-management` jgen blueprint (2.1.35) — server + Kafka worker-listener + per-definition worker
   JARs (via `chenile-process-worker-set` → `chenile-process-workers`) + optional registry. The generated server uses the
   **q-based (Kafka)** starter; `jdbc-process-starter` is retained for hosts that want a DB work queue instead.
-

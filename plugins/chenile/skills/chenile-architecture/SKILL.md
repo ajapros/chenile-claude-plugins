@@ -10,10 +10,10 @@ description: "How the Chenile framework is built: the 11 repositories and their 
 1. **Build baseline**
    - `chenile-parent`: Maven super-parent and dependency BOM. It defines the Java and Spring Boot versions and every Chenile artifact version.
 2. **Core runtime**
-   - `chenile-core`. Modules: stm, chenile-base, owiz, chenile-core, chenile-trigger (2.1.36), chenile-http, cucumber-utils, utils, jpa-utils, multi-datasource-utils, chenile-mcp, chenile-admin-ui.
+   - `chenile-core`. Modules: stm, chenile-base, owiz, chenile-core, chenile-http, cucumber-utils, utils, jpa-utils, multi-datasource-utils, chenile-mcp, chenile-admin-ui.
 3. **Application blueprints**
    - `chenile-query-workflow-blueprints`. Modules: query-api, chenile-query-service, chenile-query-controller, query-mcp, workflow-api, workflow-service, workflow-info, workflow-mcp, workflow-utils, cucumber-workflow-utils, stm-generate-puml.
-   - `chenile-process-management`. Modules: process-api, chenile-outbox, trigger-service, process-service, process-delegate, the jdbc/q-based/invm starters, process-admin-server, process-ui (see the chenile-process-management skill).
+   - `chenile-process-management`. Modules: process-api, chenile-outbox, trigger-api, trigger-service, crontab-api, crontab-service, process-service, process-delegate, the jdbc/q-based/invm starters, process-admin-server, process-ui (see the chenile-process-management skill).
 4. **Integration**
    - `chenile-service-registry`
    - `chenile-proxies`
@@ -21,7 +21,7 @@ description: "How the Chenile framework is built: the 11 repositories and their 
    - `chenile-messaging`: pub-sub, mqtt, kafka, azure, jvm-pub-sub, cloud-edge-switch.
 5. **Support**
    - `chenile-bdd`: it-cucumber-utils, it-cucumber-sec-utils.
-   - `chenile-others`: filewatch, scheduler, scheduler-db (2.1.36), cache, config-maven-plugin.
+   - `chenile-others`: filewatch, scheduler, cache, config-maven-plugin.
    - `cconfig`: chenile-config, cconfig-db.
 
 Size (2026-10-03): about 33.1K lines of production Java and 20.8K lines of tests, in 74 Maven modules. chenile-core holds about 39% of the production code. There are 791 framework tests.
@@ -29,19 +29,6 @@ Size (2026-10-03): about 33.1K lines of production Java and 20.8K lines of tests
 Query and workflow blueprints build **on** the core; they don't duplicate it. Integration repos are small because they plug into the same pipeline.
 
 ## Runtime: one pipeline for every entry point
-
-**Events (2.1.36).** Other than HTTP (and proxies/MCP, which call operations), Chenile treats everything as an
-event. A Chenile event is internal (event id, payload, x- headers); external happenings are mapped onto it: a cron
-schedule (chenile-scheduler / chenile-scheduler-db, the schedule's `eventId`), a file landing in a watched folder
-(chenile-filewatch, `eventId` defaulting to `fileWatchId`, one per record), a message on a topic (chenile-messaging;
-`chenile.kafka.consumer.topic-bindings`, default event id = topic), `POST /trigger` or code. Operations subscribe
-with `@EventsSubscribedTo` or JSON `eventSubscribedTo`; `EventProcessor.handleEvent` builds one exchange per
-subscriber. The internal sources raise events through `TriggerService` (chenile-core `chenile-trigger`):
-`DirectTriggerService` by default (in memory, synchronous, restores the caller's `ContextContainer`), or process
-management's durable outbox-backed `EventTriggerService`. Idempotency keys: `schedule:<id>:<scheduledFireTime>`,
-`file:<fileWatchId>:<file>:<sha256>:<recordIndex>`. Standard headers in `TriggerHeaders`
-(`x-chenile-event-source`, `x-chenile-trigger-id`, schedule and file headers). Messaging raises events directly
-(the broker retries/dead-letters). Concept page: chenile.org/concepts/17-events/.
 
 HTTP, events, proxies, scheduler, file-watch and MCP all create a **`ChenileExchange`** and run it through `ChenileEntryPoint`, which executes the Owiz flow `chenile-highway`. That flow is defined in `chenile-core/src/main/resources/org/chenile/core/chenile-core.xml` and loaded via `chenile.interceptors.path`.
 
@@ -134,6 +121,31 @@ Chenile decides *which code runs* per request, from data. The mechanisms, by wha
 - **Agent view:** `@ChenilePolymorph("bean")` + `ChenilePolymorphProvider.getVariants(...)` publishes one operation as several MCP tools; `ProcessIdPolymorph` (workflow-mcp) makes one tool per workflow event (`<prefix>_<event>`, event fixed, typed payload).
 - **Values:** cconfig per-tenant/per-trajectory overrides; workflow enablement.
 
+## Trajectories in depth (concept: chenile.org/concepts/14-trajectories/)
+
+- **The header:** `x-chenile-trajectory-id` (`HeaderUtils.TRAJECTORY_ID`). Copied with every `x-` header into `ContextContainer` by `validateCopyHeaders`; readable by every interceptor (`contextContainer.getTrajectory()`).
+- **Choosing it:** the caller, or a pre-processor (`chenile.pre.processors`, runs after header copy and before `constructServiceReference`). A mapper must set **both** the exchange header (`HeaderUtils.setTrajectoryId(exchange.getHeaders(), t)`, read by `ConstructServiceReference`) and the context (`contextContainer.setTrajectory(t)`, read by cconfig and STM resolvers). `RegionToTrajectoryConverter` (utils) does this from `x-chenile-region-id` (fixed in 2.1.37: it used to write `chenile-trajectory-id` and read `x-region`, so it never worked; constructor now takes `ContextContainer`). Not in the pipeline unless listed as a pre-processor.
+- **Service variants:** `@ConditionalOnTrajectory(id, service)` / `@ConditionalHealthCheckOnTrajectory` beans, or trajectory JSON via `chenile.trajectory.json.package`. Keyed by Chenile service id; each service's jar declares its own variants.
+- **Configuration:** cconfig reads tenant and trajectory via `ContextContainer.getHeader("chenile-…")` (which prefixes `x-`). Classpath layers, lowest to highest: `<base>/<res>`, `<base>/<tenant>/<res>`, `<base>/<trajectory>/<res>`, `<base>/<tenant>/<trajectory>/<res>`; JSON deep-merges, properties override. DB rows carry `trajectoryId` and `customAttribute`. Retriever chain (`cconfig-orch.xml`, later wins): JSON, DB, properties, message bundles, environment (`<tenant>_<module>_<key>`). DB rows are applied least to most specific (global, tenant, trajectory, both; fixed 2.1.37, it used to sort by column value) and a row saved without tenant/trajectory is stored as `__GLOBAL__`. Cache: `MemoryCache` per module + tenant + trajectory, TTL `chenile.config.cache-duration` (PT5M); `POST /cconfig` does not invalidate it.
+- **Health checks:** `GET /health-check/{service}` reads `x-chenile-trajectory-id` (2.1.37; it read `chenile-trajectory-id` before) and uses a trajectory's `newHealthCheckerReferenceId` if set.
+- **Propagation:** remote proxies forward `x-` headers; local proxies keep the context; process work messages carry `x-` headers; MCP Streamable HTTP copies `x-` and `Authorization` headers into tool calls.
+- **Workflows:** opt-in prefix key `chenile-trajectory-id` on `STMTransitionActionResolver`.
+- An unknown trajectory id silently falls through to the main path.
+
+## The durable outbox (concept: chenile.org/concepts/20-outbox/)
+
+`chenile-outbox` (in chenile-process-management, package `org.chenile.orchestrator.process.outbox`) is a core component: process transitions and trigger acceptance both use it. Consequence rows are inserted in the same local transaction as the state change (`INSERT … ON CONFLICT DO NOTHING` on a unique idempotency key), so no XA. `OutboxDispatcher` replicas poll (1000 ms) and claim with `SELECT … FOR UPDATE SKIP LOCKED`, a claim token and a lease (300 s); `handleAndComplete` re-locks, validates the token, installs the row's tenant and `executionHeaders`, dispatches via `OutboxCommandRegistry` and acknowledges with `UPDATE … WHERE claim_token=?` in the same transaction. `OutboxRetryPolicy`: 1 s doubling to 60 s, 5 attempts, then DEAD and `onDead` (START_WORKER compensates the process); `replayDead(id)` re-queues. Receipts make local effects exactly once; broker publishes stay at least once. JDBC on purpose. Database-per-tenant: `TenantAwareOutboxPoller` drains tenants one by one.
+
+## Persistence and tenancy details
+
+- jpa-utils bases (`BaseJpaEntity`, numeric bases, `AbstractJpaStateEntity`) stamp audit fields in `@PrePersist/@PreUpdate` from `ContextContainer`: `lastModifiedBy`/`lastModifiedTime` every time; `createdBy` and `tenant` only when null (2.1.37; they were rewritten on every update). String ids: `IDGenerator` `<Prefix>-<requestId>-<counter>`; numeric: `@ChenileGeneratedId(strategy)` + `TypedIdGenerationStrategy` bean, or the database.
+- multi-datasource-utils: `TenantRoutingDataSource` (pinned `TenantScope` tenant, else context; lenient fallback off). Query side: `QueryTenantResolver` (`query.datasources.<tenant>`, `query.defaultTenantId`, else 400).
+- Security, legacy (what JGen generates): the authentication manager is chosen by `x-chenile-tenant-id`, so a token from another realm fails. New auth-framework: the gateway relays `x-tenant-id` and `x-chenile-tenant-id` (2.1.37) from the token's realm; the resource-server starter's `RequestSecurityContextFilter` (bean `chenileRequestSecurityContextFilter`, servlet filter order -90) fills `RequestSecurityContextHolder` and refuses a mismatched relayed tenant with 403 (platform tenant exempt).
+
+## MCP (concept: chenile.org/concepts/21-mcp/)
+
+`@ChenileMCP` (marker on a controller or method) exposes operations; name/description come from `@ChenileOperation(contractName, description)`. `ChenileToolCallback` builds a `ChenileExchange` (caller `x-`/`Authorization` headers copied first, then entry-point headers and tool arguments, so arguments win) and runs `ChenileEntryPoint`: the full pipeline. Result = `GenericResponse` payload; failure = tool error carrying the error response. Polymorphic operations become one tool per variant: workflows `<svc>ProcessById_<event>` (StmBodyTypeSelector), queries `mcpQuerySearch_<query>` (`/mcp/q/{name}`). Tool listings are unfiltered; authorization happens per call. `chenile.mcp.enabled` (default true); header passthrough needs `spring.ai.mcp.server.protocol=STREAMABLE`. JGen's `enableMCP` option exists in bp-service, bp-wfservice and bp-wfcustom.
+
 **Late-binding failure modes** (sort by when a mistake shows up):
 - *Loud at startup:* default service bean + operations; the selector bean's type (E525); `@ConditionalOnTrajectory` beans registered.
 - *Loud per request:* the selector's chosen bean/method (`NOT_CONFIGURED_IN_SPRING` / `UNKNOWN_METHOD`); a trajectory override's method; a bad subclass discriminator (400); a misrouted process-work message (Kafka retry → `.DLT`).
@@ -146,6 +158,7 @@ Framework enhancement ideas (not implemented as of 2026-10-25): an optional cand
 ## Where the long-form docs live
 
 - `chenile-core/docs` (github.com/ajapros/chenile-core): exchange-lifecycle, interceptor-chain, transformation, service-invoker, service-definition-json, events, stm, trajectories, chenile-annotations, chenile-mcp, codebase-overview.
+- The `docs` repository: modules overview, architecture-and-release, dependency diagram, repo guides, config guide, registry/proxies guide.
 - `chenile-query-workflow-blueprints/docs`: REPO_OVERVIEW, GENERATOR_BLUEPRINT_MAPPING, WORKFLOW_STMCMDS_GUIDE.
 - Public versions:
   - https://chenile.org/developer/runtime-internals/
@@ -155,4 +168,3 @@ Framework enhancement ideas (not implemented as of 2026-10-25): an optional cand
   - /by-the-numbers/
 
 Related skills: chenile-framework-knowledge (API contracts for clients and UIs), chenile-process-management, chenile-query-workflow-blueprints, chenile-jgen.
-

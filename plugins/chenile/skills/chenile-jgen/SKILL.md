@@ -1,8 +1,7 @@
 ---
 name: "chenile-jgen"
-description: "User guide for JGen (chenile-gen), the Chenile code generator, versioned separately from Chenile (JGen 2.5.x, org.chenile.jgen, built only on released Chenile): its 14 blueprints, template markup (Mustache, Pebble .peb, __key__, _DoT_, %%key=value%%, .filelist, %{{child}}), hooks in Java or sandboxed JavaScript, extensions (engines, language packs, path tags, requires), Git repos, composable and aggregated blueprints, input validation, records and jgen -r, GitHub blueprints, catalogs, install and release. Use when asked to generate a Chenile service, workflow, query, monolith, ecosystem or process deployment, run, install or release jgen, or author, extend or publish a blueprint."
+description: "User guide for JGen (chenile-gen), the Chenile code generator, versioned separately from Chenile (JGen 2.5.x, org.chenile.jgen, built only on released Chenile): its 15 blueprints (incl. jgen-blueprint and jgen-extension), the CLI (configs in ~/.jgen/configs, -g with -o folder, --search, -l) and its OWIZ flow, template markup (Mustache, Pebble .peb, __key__, _DoT_, %%key=value%%, .filelist, %{{child}}), hooks in Java or sandboxed JavaScript, extensions, Git repos, composable and aggregated blueprints, input validation, records and jgen -r, GitHub blueprints, catalogs, install and release. Use when asked to generate a Chenile service, workflow, query, monolith, ecosystem or process deployment, run, install or release jgen, change the jgen CLI, or author, extend or publish a blueprint or extension."
 ---
-
 
 # JGen: generating Chenile applications (and anything else that is text)
 
@@ -10,15 +9,15 @@ JGen is a pure-Java code generator driven by blueprints.
 
 - **Source:** github.com/rajakolluru/chenile-gen. The generator lives under `chenile-gen/jgen`:
   - `jgen-base`: the engine;
-  - `jgen-cli`: the command line;
+  - `jgen-cli`: the command line, an OWIZ flow (see "CLI internals");
   - `jgen-ext-pebble`: the Pebble template engine extension (2.5.1);
   - `bp-*`: the blueprint plugins.
   - stm-cli is **not** here any more: it is its own repo (github.com/ajapros/stm-cli, version 1.0.0, `org.chenile.stmcli.StmCli`, built on released `org.chenile:workflow-utils`), released by its own JReleaser workflow into the same tap (`brew install ajapros/jgen-tap/stm-cli`).
 - **What it is not:** it generates application code; it is not the runtime.
 - **Do not use app-gen / gen.sh.** It is deprecated; always use jgen.
-- **Versions:** JGen has its own version line and cadence, separate from Chenile (decided 2026-11-01). JGen 2.1.35 was the last release that shared Chenile's number. `main` is **JGen 2.5.1** in development; features marked (2.5.1) are not in 2.1.35.
-  - **Released Chenile only:** JGen builds against a *released* `chenile-parent` (2.1.35), the parent of `jgen/pom.xml`. `<revision>` in that pom (2.5.1) is JGen's own version, and `jgen.version` follows it. The release builds with `-Drevision=<tag>`.
-  - **Target Chenile:** generated projects target `config.json` `chenileVersion`, which is the latest *released* Chenile (2.1.35). Blueprints needing a newer runtime use `sinceVersion`. Never point either at an unreleased Chenile.
+- **Versions:** JGen has its own version line and cadence, separate from Chenile (decided 2026-11-01). JGen 2.1.35 was the last release that shared Chenile's number. **JGen 2.5.3** (Chenile 2.1.37) is the latest release; `main` is **2.5.4** in development (check `<revision>` in `jgen/pom.xml` before releasing). Features marked (2.5.1) are not in 2.1.35; (2.5.4) marks unreleased changes on main.
+  - **Released Chenile only:** JGen builds against a *released* `chenile-parent` (2.1.37 for 2.5.3), the parent of `jgen/pom.xml`. `<revision>` in that pom is JGen's own version, and `jgen.version` follows it. The release builds with `-Drevision=<tag>`.
+  - **Target Chenile:** generated projects target `config.json` `chenileVersion`, which is the latest *released* Chenile (2.1.37). Blueprints needing a newer runtime use `sinceVersion`. Never point either at an unreleased Chenile.
   - **CI guard:** `.github/workflows/build.yml` builds from Maven Central only (`-Dmaven.repo.local=$RUNNER_TEMP/m2`) and checks that the parent isn't a SNAPSHOT and that `chenileVersion`'s `chenile-parent` exists on Central.
   - **Coordinates:** groupId `org.chenile.jgen` for every JGen module (Java packages unchanged). Only the parent pom, `jgen-base` and `jgen-ext-pebble` go to Maven Central: `make -C jgen deploy-central version=<v> passphrase=…` (`-pl jgen-base,jgen-ext-pebble -am -DperformRelease=true deploy`). Standalone blueprints depend on `org.chenile.jgen:jgen-base:${jgen.version}`, where `jgenVersion` comes from `JgenVersion.current()`.
   - **Version display:** `jgen --version` (`org.chenile.jgen.cli.VersionProvider`) prints the JGen version, the default target Chenile, and the Chenile it was built with (`cli-version.txt` / `jgen-version.properties`, filtered `@revision@` / `@chenile.version@`).
@@ -42,27 +41,28 @@ Alternatively, download `jgen-<version>.zip` from the GitHub releases. It contai
 To build from source (needed only to work on JGen itself): `make clean all && source setpath.sh`. This puts `jgen.sh` on the PATH.
 
 ```bash
-jgen -e myconfig                              # optional: emit config (com/company/org/chenileVersion) to ./config
-jgen -g <blueprint> -o input.json             # write a sample input contract
-# or: jgen -g <blueprint> -e <folder>         # input-file.json plus companion spec files
-# edit input.json (and any companion spec files)
-jgen -f input.json                            # generate (output defaults to ./output)
+jgen -e default                               # optional, once: ~/.jgen/configs/default.json (com/company/org/chenileVersion)
+jgen -g <blueprint> -o <folder>               # writes <folder>/input-file.json plus any companion spec files
+# edit <folder>/input-file.json (and any companion spec files)
+jgen -f <folder>/input-file.json              # generate (output defaults to ./output)
+jgen -e acme -g <blueprint> -o <folder>       # (2.5.4) write config acme first, then the sample built from it
 ```
 
-Prefer `-g` then `-f` over guessing fields. Running `jgen` with no mode option is interactive.
+Prefer `-g` then `-f` over guessing fields. `-o` is a **folder** and is **required** with `-g` (2.5.4). Running `jgen` with no mode option is interactive.
 
 **CLI options:**
 
 | Option | Purpose |
 |---|---|
-| `-c` | config file |
-| `-e` | emit config; with `-g`, a folder for the input and companion files |
+| `-c <name>` | config `~/.jgen/configs/<name>.json` or an absolute path (see "Configurations") |
+| `-e <name>` | write a copy of the bundled config there; never overwrites; with `-g`, written first and used for the sample unless `-c` is given |
 | `-f` | generate from an input file |
-| `-g` | emit a sample input for a blueprint |
-| `-o` | output file for `-g` |
+| `-g` | emit a sample input for a blueprint (needs `-o`) |
+| `-o <folder>` | required with `-g`: receives `input-file.json` and companion samples |
+| `-l`, `--list` | list installed blueprints, then cached catalog entries and cached `github:` releases (2.5.4) |
 | `-r <project>` | regenerate a project (with `--into <folder>` and `--blueprint <ref>`) |
 | `--fetch <ref>` | fetch, verify and cache a blueprint |
-| `--search [text]` | search the blueprint catalogs (2.5.1) |
+| `--search [text]` | search installed blueprints (name, description, category) and the catalogs (name, description, tags); all without text; says when catalogs are empty or unreadable (2.5.4) |
 | `--extensions` | list installed template engines, language packs (rules, helpers), path tags and helpers (2.5.1) |
 | `--trust` | trust new blueprint sources for this run |
 | `--offline` | use only installed and cached blueprints and catalogs |
@@ -75,9 +75,31 @@ Prefer `-g` then `-f` over guessing fields. Running `jgen` with no mode option i
 - bash and zsh: `source <(jgen --completion bash)` (or `zsh`);
 - fish: `jgen --completion fish > ~/.config/fish/completions/jgen.fish`.
 
-Completion offers installed blueprints, names from cached catalogs, cached `github:` references, and the `github:` and `dir:` prefixes. The list is cached in `~/.cache/jgen/blueprint-names`.
+Completion offers installed blueprints, names from cached catalogs, cached `github:` references, and the `github:` and `dir:` prefixes for `-g`, config names from `~/.jgen/configs` for `-c`, and folders for `-o`. The blueprint list comes from the hidden `--list-blueprints` (tab-separated `name<TAB>description`, a stable format the scripts parse; `-l` is the human view of the same data) and is cached in `~/.cache/jgen/blueprint-names`.
 
-## Blueprints (14)
+## Configurations (2.5.4)
+
+- **One place:** `~/.jgen/configs/` (moved with `~/.jgen` by the system property `jgen.home.dir`, else `JGEN_HOME_DIR`). There is no `./config/` folder any more.
+- **Names or absolute paths only:** `-c`/`-e` `acme` or `acme.json` mean `~/.jgen/configs/acme.json`; an absolute path is used as given; relative paths (`./x.json`, `a/b`) are refused.
+- **`default` is special:** without `-c`, `~/.jgen/configs/default.json` is used if it exists, else the bundled `config.json`. Create it with `jgen -e default`.
+- **`-e` never overwrites** an existing config. Every run prints which config it used.
+- **Interactive mode** offers the configs in that folder (default first) when there is a choice and no `-c`.
+- **`jgen -r` without `-c`** uses the config recorded in the project, not `default.json`.
+- **Code:** `CliConfigurations` (jgen-cli): `configPath`, `obtainConfig`, `emitConfigFile`, `chooseConfig`. Tests set `jgen.home.dir` to a temp folder; the jgen-cli pom points surefire at `target/jgen-home` so tests never touch the real `~/.jgen`.
+
+## CLI internals (jgen-cli)
+
+The CLI is an **OWIZ flow**, not a big `GenMain` (refactored 2026-12-05; contributor doc `jgen/docs/cli-orchestration.md`). Follow this shape when changing it:
+
+- **`GenMain`** is only the Picocli entry point. Options are declared in the **`CliOptions`** mixin (the input contract), never in `GenMain`.
+- **`CliContext`** holds all state of one invocation (config, blueprint, inputs, project, report, `stopped`) and creates resources lazily: `resolver()`, and `scanner()` only when prompting. Commands never close `System.in`.
+- **`CliExecutor`** wires `XmlOrchConfigurator` + `OrchExecutorImpl` with jgen-base's `ProcessorFactory("org.chenile.jgen.cli.chain.")`, which turns a kebab-case XML element (`emit-config`) into a class (`EmitConfig`) in that package, the same wiring as `BlueprintExecutor`.
+- **`cli-processors.xml`** (`jgen-cli/src/main/resources/org/chenile/jgen/cli/`): `CliModeRouter` picks one route by first-matching option: completion, search, extensions, listing (`--list-blueprints`/`-l`), fetch, regenerate, sample (`-g`), config (`-e`), else generate. A single-command route attaches the command directly; multi-step routes are `CliChain`s (whose `shouldStopChain` checks `context.stopped` for graceful exits). Chains: fetch (`fetch-blueprint`, `describe-blueprint`), regenerate (`load-optional-config`, `regenerate-project`, `report-changes`), sample (`validate-sample-options`, `emit-config`, `load-config`, `resolve-blueprint`, `emit-sample-inputs`), generate (`choose-optional-config`, `load-config`, `select-blueprint`, `validate-supplied-inputs`, `collect-inputs`, `execute-blueprint`, `report-generation`).
+- **Commands** implement `Command<CliContext>`, are small and stateless, and validate before anything is written (`ValidateSampleOptions` runs before `EmitConfig`). Shared rules live in one class the commands call (`CliConfigurations`).
+- **Adding a mode:** an option in `CliOptions`, a route in `CliModeRouter` (mind the precedence), a command or chain in the XML, and a Cucumber scenario.
+- **Tests:** `src/test/resources/features/cli-orchestration.feature` (option precedence, validation before writes, file generation, regeneration, interactive config selection, standard input ownership) with steps in `bdd/CliSteps`, run from JUnit by `CliOrchestrationTest` (`io.cucumber.core.cli.Main`). JUnit tests cover configs (`ConfigFilesTest`), listing, search, companion samples, validation and composition.
+
+## Blueprints (15)
 
 Values are the names used with `-g` and in the `blueprint` field of an input file. Wherever a name is accepted, you can also use:
 - a catalog name: `name`, `name@version` or `catalog/name`;
@@ -154,13 +176,14 @@ Inputs:
 |---|---|
 | `application`, `applicationVersion`, `destFolder` | the project |
 | `processSpec` | FILE, native processMap |
-| `scheduleSpec` | optional FILE of schedules (renamed from `cronSpec` in the next JGen; generated projects then need Chenile 2.1.36 and seed chenile-scheduler-db) |
+| `cronSpec` | optional FILE of cron schedules |
 | `definitionSource` | `json` or `database` |
 | `registryMode` | `create` or `existing`; `existingRegistryUrl` when `existing` |
 | `registryPlacement` | `server` (recommended) or `separate`; only when `create` |
 | `serverDeploymentUrl`, `workerDeploymentUrl`, `registryDeploymentUrl` | ports 8000, 8001 and 8002 |
 | `transport` | `kafka` (the only one) |
 | `workTopic` | default `${application}-work` |
+| `topicPerClient` | `n` (default) or `y`: publish each client's work to `<workTopic>-<tenant id>` (a `@Primary` `QueueBasedProcessStarter` with template `<workTopic>-%{x-chenile-tenant-id}` in the server config); `PROCESS_WORK_CLIENT=<tenant> ./run-workers.sh` runs a worker deployment for one client; definitions must not set `config.queue` |
 | `super_pom`, `dependencies` | added to the server-service JAR |
 
 Generated modules:
@@ -182,7 +205,7 @@ Examples are in `bp-process-management/examples`. Generated tests extend `KafkaB
 - Prompts: `app`, `appVersion`, `entity`, `destFolder`, `security`.
 - An integration-test project using `it-cucumber-utils`.
 
-**`jgen-blueprint`** (the meta-blueprint) writes a new blueprint. Its hook is Java; a blueprint can instead use JavaScript hooks (see "Hooks").
+**`jgen-blueprint`** (the meta-blueprint) writes a new blueprint. Its hook is Java (`InitJGenBlueprint`); a blueprint can instead use JavaScript hooks (see "Hooks"). It ships no extensions (2.5.4): use `jgen-extension`.
 
 Prompts:
 
@@ -190,8 +213,11 @@ Prompts:
 |---|---|
 | `blueprintName` | |
 | `destFolder` | |
-| `standaloneRepo` | default n (2.5.1) |
-| `groupId`, `blueprintVersion`, `githubRepository` | only when `standaloneRepo` is y; `githubRepository` is optional and validated by `GITHUB_REPOSITORY` |
+| `buildInJgen` | "Will you compile this under chenile-gen/jgen", default n (2.5.4). Never assume a new blueprint lives under jgen. |
+| `standaloneRepo` | default n (2.5.1); only when `buildInJgen` is n |
+| `groupId` | default `${com}.${company}.${org}` from the config; only when `buildInJgen` is n |
+| `blueprintVersion` | only when `buildInJgen` is n |
+| `githubRepository` | only when `standaloneRepo` is y; optional; `GITHUB_REPOSITORY` |
 | `security`, `jpa`, `cloudSwitchEnabled` | |
 | `super_pom`, `dependencies` | |
 
@@ -200,15 +226,15 @@ Output is `bp-<name>/`:
 - **Always:** a working blueprint containing:
   - `META-INF/blueprint.json`, with inputs `projectName` (PROJECT_NAME), `projectVersion`, `destFolder`, `includeExtras`;
   - a starter template, `<name>-template/__projectName__/README.md.mustache` plus a `%%includeExtras=true%%/` folder;
-  - an init hook;
-  - a test that generates from the blueprint.
-- **`standaloneRepo=n`:** a module of the chenile-gen build, with `org.chenile.jgen:jgen` as its parent.
-- **`standaloneRepo=y`:** a self-contained project:
-  - a parentless pom with its own groupId and `${revision}` version, Java 25, `org.chenile.jgen:jgen-base` (the generating JGen's version) as `provided`, and JUnit;
-  - a README, `.gitignore` and `.github/workflows/release.yml` (on a pushed tag it builds with `-Drevision=<tag>` and attaches the jar to a GitHub release);
-  - it is a **local Git repository on `main` with one commit** that includes `.jgen/`. This uses the engine's Git support: the hook sets `initGit` from `standaloneRepo`, and `blueprint.json` declares `"gitRepositoryField": "githubRepository"`, so a given repository becomes `origin`.
+  - an init hook and a test that generates from the blueprint, in the package `{{com}}.{{company}}.{{org}}.{{blueprintName}}` under `__com__/__company__/__org__/__blueprintName__`, built exactly like chenile-service's (never a hard-coded `org.chenile.jgen.blueprint.*`).
+- **`buildInJgen=n` (default):** a self-contained project that builds anywhere: no jgen parent, no `relativePath`; groupId from the input, version `${revision}` with `<revision>{{blueprintVersion}}</revision>` in its own properties (a project's own version may come from its properties; a parent version may not), Java 25, `org.chenile.jgen:jgen-base` at the generating JGen's version (`jgenVersion` = `JgenVersion.current()`) as `provided`, and JUnit.
+  - **`standaloneRepo=y`** adds a README, `.gitignore` and `.github/workflows/release.yml` (on a pushed tag it builds with `-Drevision=<tag>` and attaches the jar to a GitHub release), and makes it a **local Git repository on `main` with one commit** that includes `.jgen/`: the hook sets `initGit` from `standaloneRepo`, and `blueprint.json` declares `"gitRepositoryField": "githubRepository"`, so a given repository becomes `origin`. JGen prints the next steps (create the GitHub repo, push), and the `finalHook` adds the release step.
+- **`buildInJgen=y`:** a module of the chenile-gen/jgen build: parent `org.chenile.jgen:jgen` at `${revision}` with `../pom.xml` (works only inside that folder, which is why it is opt-in). The hook forces `standaloneRepo` off.
 
-  JGen prints the next steps (create the GitHub repo, push), and the blueprint's `finalHook` adds the release step (tag and push the tag).
+**`jgen-extension`** (2.5.4) writes `jgen-ext-<extensionName>/`, a jar of extensions that **exposes no blueprint** (no `bp-` prefix, no `META-INF/blueprint.json` in `src/main`). It is a second descriptor in the same `bp-jgen-blueprint` jar (`META-INF/blueprints.list` → `META-INF/blueprints/jgen-extension.json`, template `extension-template/`, hook `InitJGenExtension`, `projectDirectoryPrefix` `jgen-ext-`).
+
+- **Prompts:** `extensionName` (JAVA_IDENTIFIER), `destFolder`, the same layout prompts (`buildInJgen`, `standaloneRepo`, `groupId`, `extensionVersion`, `githubRepository`), then `pathTag` (default **y**), `languagePack`, `templateEngine`; at least one is required (the hook throws otherwise), `super_pom`, `dependencies`.
+- **Output:** each chosen class in `{{com}}.{{company}}.{{org}}.{{extensionName}}` with its `META-INF/services` file; a pom that sets `addDefaultImplementationEntries` (self-contained, or a jgen module like `jgen-ext-pebble`); a **test-only sample blueprint** `<name>-sample` in `src/test/resources` (`META-INF/blueprint.json` with `requires` and no init hook, plus `<name>-sample-template/` using the extensions); `<Name>ExtensionTest` generating with it; with `standaloneRepo`, an extension README (install into `~/.jgen/blueprints`, the `requires` line), release workflow and Git repo.
 
 A blueprint without a Java init hook (JavaScript hooks are fine) doesn't need this module structure at all. It can be published template-only (see below).
 
@@ -260,7 +286,7 @@ Every blueprint gets this markup from the shared pipeline:
 
 Inputs and results are JSON. `jgen` (`ScriptApi`) has the template helpers, `log`, and `readInput(field)` for declared FILE inputs. `project` (`ScriptProject`) has `name`, `exists`, `read`, `write`, `move`, `delete`, `list` and `copyInput`, confined to the generated folder.
 
-Scripts run in GraalJS (polyglot + js-community 25.0.4, property `graalvm.version`) in a sandbox: only `@HostAccess.Export` methods; no Java class lookup, I/O, network, processes, threads, native code or environment; a 50M statement limit; a fresh context per call. They compile when the blueprint loads (syntax errors and missing functions fail it), and run after a Java hook of the same kind. A blueprint whose hooks are all scripts stays template-only. Code: `org.chenile.jgen.script.ScriptHooks`, installed from `Registry.load`. Docs: https://jgen.chenile.org/scripting/
+Scripts run in GraalJS (polyglot + js-community 25.0.4, property `graalvm.version`) in a sandbox: only `@HostAccess.Export` methods; no Java class lookup, I/O, network, processes, threads, native code or environment; a 50M statement limit; a fresh context per call. They compile when the blueprint loads (syntax errors and missing functions fail it), and run after a Java hook of the same kind. A blueprint whose hooks are all scripts stays template-only. Code: `org.chenile.jgen.script.ScriptHooks`, installed from `Registry.load`. Open item: confirm GraalJS starts inside the Spring Boot ZIP-layout jar (if not, `requiresUnpack` the GraalVM jars). Docs: https://jgen.chenile.org/scripting/
 
 Validate input formats with declared rules (below), not in hooks: hook errors come after the collect-all validation and are not visible to the portal.
 
@@ -279,7 +305,11 @@ Each is listed in `META-INF/services/<interface name>`.
 - **Safety rules:** names are unique across all kinds, so built-ins can't be replaced; engines can't share a file extension; packs can't redefine a built-in rule (a `ValidationType` name) or an existing helper.
 - **`requires`** in `blueprint.json`: `["pebble", "python", "terraform@1.2"]` (`kind:name` is accepted). It is checked in `Registry.load` before the fields are read, so a missing pack is reported as missing. Minimum versions compare with the jar's `Implementation-Version` (Maven `ComparableVersion`); an unversioned jar passes. Extension poms should set `addDefaultImplementationEntries`.
 - **Records:** the generation record's `extensions` field lists the added (not built-in) extensions the project depended on, as `kind:name@version`: all added path tags, added engines that rendered files (`TemplateContext.enginesUsed`, shared with children), packs whose rules the blueprint uses, and its requires. `jgen -r` refuses without them (`Regenerator.requireRecordedExtensions`).
-- **Testing:** `Extensions.register(obj)` and `Extensions.reset()`.
+- **Testing:** `Extensions.register(obj)` and `Extensions.reset()`; or, as `jgen-extension` generates, let `ServiceLoader` find the extension through its services file on the test class path and generate a project with a blueprint kept in `src/test/resources` (so the jar exposes no blueprint).
+- **Where they are discovered:** only from JGen's class path at start-up, which the launcher builds from the blueprints folders (`loader.path`). A blueprint fetched with `jgen -g github:…` is loaded in an isolated class loader afterwards, so extension classes inside it are NOT discovered and its `requires` fail as "not installed". Ship extensions as jars users install into a blueprints folder. Extension libraries: shade (relocated) or drop their jars in the same folder.
+- **Engine contract:** no HTML escaping, a missing value renders empty, expose `Extensions.helpers()` in the engine's idiom (Pebble: filters), errors name `templateName`, one template at a time (no include/extends). Mustache gets helpers as lambdas from `lambda-loader`; scripts via `jgen.helper(name, text)`.
+- **Generated extensions (JGen 2.5.4):** `jgen-extension` with name `demo` generates `DemoKebabTag` (tag `demo-kebab`, order 250, `++key++` → kebab-case input), `DemoPack` (pack `demo`, rule `DEMO_LABEL`, helper `demoLabel`; the sample blueprint gets a `label` input using the rule) and `DemoTemplateEngine` (engine `demo-subst` for `.demo` files, `${key}` and `${key|helper}`), each with its services file (in `%%opt=true%%/META-INF/services/…`, merged into META-INF), a use in the test-only `demo-sample` blueprint (`++projectName++.md`, README helper call, `NOTES.md.demo`) and a test in `DemoExtensionTest`. Names are derived in `InitJGenExtension.addExtensionNames` because extension, rule and helper names are global. `jgen-blueprint` no longer has these inputs.
+- **Schematic:** jgen.chenile.org/extensions/ embeds `_includes/extensions-schematic.html`, generated by `cheniledocs.github.io/scripts/hiw/jextensions.py` (writes into `../jgen-welcome-page` or `$JGEN_SITE`).
 
 Docs: https://jgen.chenile.org/extensions/
 
@@ -340,7 +370,7 @@ How the rules behave:
 - A new built-in rule means extending `ValidationType`, `InputValidation.validate` and `InputValidation.describe`. A rule for another language belongs in a language pack instead.
 - Every rule's error message says what a valid value looks like.
 
-**`BlueprintPayloadValidator`** (`jgen-base`, 2.1.35) is the single, collect-all validator. Every path uses it: `-f`, the portal, `buildInputMap` and composed children.
+**`BlueprintPayloadValidator`** (`jgen-base`, 2.1.35) is the single, collect-all validator. Every path uses it: `-f`, the portal, `buildInputMap`, composed children, and ChenAIle.
 
 - It checks:
   - JSON syntax (including duplicate keys);
@@ -400,7 +430,7 @@ It writes the classification to `<project>.regeneration.json`. A recorded `githu
 **Storage and isolation:**
 - The cache is `~/.jgen/cache/github/<owner>/<repo>/<version>/`: a `.jar`, or a `.zip` plus its extracted `source/`.
 - Each fetched blueprint gets its own class loader (`Registry.loadJar` / `loadTemplateOnly`).
-- `JGEN_HOME_DIR` relocates `~/.jgen`; `GITHUB_TOKEN` raises the rate limit.
+- The system property `jgen.home.dir`, else `JGEN_HOME_DIR`, relocates `~/.jgen` (configs, settings, lock, cache); `GITHUB_TOKEN` raises the rate limit.
 
 **Local blueprint jars:** drop them into `~/.jgen/blueprints`, `$JGEN_HOME/blueprints` or `$JGEN_BLUEPRINTS`. They are picked up with no rebuild, because the jar uses Spring Boot's ZIP layout, whose launcher reads extra folders from `loader.path`. Extension jars go in the same folders.
 
@@ -425,7 +455,7 @@ Catalogs let people use blueprints by short name.
 Entries without a valid `github:` source are skipped with a warning. Version pins are enforced like `#sha256:`.
 
 **Search and caching.**
-- `jgen --search [text]` matches name, description or tags.
+- `jgen --search [text]` lists installed blueprints first (`installed/<name>`, matching name, description or category), then catalog entries (`<catalog>/<name>`, matching name, description or tags). It still lists installed results when no catalog can be read, and says when every catalog is empty (the official catalog was empty as of 2026-12-05).
 - Catalogs are cached for an hour in `~/.jgen/cache/catalogs/`, with a fallback to the cache when GitHub can't be reached; `--offline` uses only the cache.
 
 **Code:** `Catalog`, `Catalogs`, and `BlueprintResolver.resolveName`.
@@ -434,6 +464,16 @@ Entries without a valid `github:` source are skipped with a warning. Version pin
 
 Docs: https://jgen.chenile.org/catalogs/
 
+## Releasing JGen
+
+JGen tags are JGen versions (`2.5.1`), never Chenile versions. Steps: set `<revision>`, run `make -C jgen deploy-central …` for the Maven Central libraries, then `git tag -a 2.5.1 -m "JGen 2.5.1" && git push origin 2.5.1`. Pushing the tag runs `.github/workflows/release.yml` in chenile-gen, which builds with `-Drevision=<tag>` and runs JReleaser (`jreleaser.yml`).
+
+- **What it publishes:** the dist zip and a version-free `jgen-cli.jar` (`jbang-catalog.json` points at `releases/latest/download/jgen-cli.jar`). It also updates the Homebrew formula in `ajapros/homebrew-jgen-tap` (branch `master`), using the custom template `src/jreleaser/distributions/jgen/brew/formula.rb.tpl`, which adds the man page and completions.
+- **Java:** the formula depends on the keg-only `openjdk@25`. The launcher looks for it under `$(brew --prefix)/opt/openjdk@25` (2.5.1; 2.1.35 needs Java on the PATH or `JAVA_HOME`).
+- **Shared tap:** the same tap also holds `stm-cli`'s formula (`Formula/stm-cli.rb`), published by the stm-cli repo's own release.
+- **Tokens:** the release uses the built-in `GITHUB_TOKEN`. The tap uses the secret `JRELEASER_HOMEBREW_GITHUB_TOKEN`: a fine-grained PAT with resource owner ajapros, limited to the tap repo, with Contents read and write.
+- **Gotcha:** a tag-triggered run uses the workflow file from the tagged commit. If that file is broken, rerun by hand (`gh workflow run release.yml -f version=<v>`).
+
 ## Dependencies and cross-repo notes
 
 - Generated query projects depend on `chenile-query-controller`. Workflow projects depend on `workflow-api`/`workflow-service` and use `stm-generate-puml` for diagrams.
@@ -441,6 +481,6 @@ Docs: https://jgen.chenile.org/catalogs/
 - Template-to-library mapping is in `chenile-query-workflow-blueprints/docs/GENERATOR_BLUEPRINT_MAPPING.md`. When workflow or query runtime conventions change, check `bp-wfservice`, `bp-wfcustom` and `bp-mybatisQuery`.
 - Standalone blueprints with hooks, and extension jars, depend on `org.chenile.jgen:jgen-base` from Maven Central, so it must be published (`deploy-central`) with each JGen release.
 - JGen uses `org.chenile.workflow.cli.CLIHelper`/`CLIParams` from workflow-utils (bp-wfcustom). Those stay in workflow-utils; only stm-cli's `main` moved out.
+- `chenaile` depends on `jgen-base` and must switch to `org.chenile.jgen:jgen-base`.
 
 Public reference: https://jgen.chenile.org (manual at /manual/, releases at /releases/), https://chenile.org/developer/jgen-blueprints/ and https://chenile.org/get-started/.
-

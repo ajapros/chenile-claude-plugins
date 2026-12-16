@@ -1,8 +1,7 @@
 ---
 name: "chenile-framework-knowledge"
-description: "Reference knowledge of the Chenile Java/Spring microservices framework (chenile.org) and the Chenile house rules for writing Chenile code (cucumber tests always, reuse existing utilities, imports not FQCNs, @Configuration/@Bean instead of @Component, -api/-service split, follow JGen blueprint patterns, no single-use helper classes, avoid static methods, ask before adding abstraction layers, write for the human reader (no premature interfaces beyond -api contracts and framework extension points, shallow nesting, short traces), org.chenile.configuration.x for configuration and org.chenile.x for core classes). Covers concepts, exact REST/response contracts, headers, workflow (Finito STM) and query APIs, security, messaging, cconfig, registry/proxies, admin endpoints, service selection, and releases through 2.1.35 (2.1.36 in development). Use when writing or reviewing Chenile code, building a UI, client or integration against Chenile services, or explaining Chenile."
+description: "Reference knowledge of the Chenile Java/Spring microservices framework (chenile.org) and the Chenile house rules for writing Chenile code (cucumber tests always, reuse existing utilities, imports not FQCNs, @Configuration/@Bean instead of @Component, -api/-service split, follow JGen blueprint patterns, no single-use helper classes, avoid static methods, ask before adding abstraction layers, write for the human reader (no premature interfaces, shallow nesting, short traces), org.chenile.configuration.x for configuration and org.chenile.x for core classes, OWIZ flows for multi-mode or multi-step entry points). Covers concepts, exact REST/response contracts, headers, workflow (Finito STM) and query APIs, the query composer, security, messaging, cconfig, registry/proxies and registry policies, admin endpoints, service selection, and releases through 2.1.37 (2.1.38 in development). Use when writing or reviewing Chenile code, building a UI, client or integration against Chenile services, or explaining Chenile."
 ---
-
 
 # Chenile: working knowledge for writing Chenile code and building against it
 
@@ -11,8 +10,8 @@ Chenile (https://chenile.org, `org.chenile`) is an open-source Java / Spring Boo
 - **Source:** `github.com/ajapros/*` (framework), `rajakolluru/chenile-gen` (JGen) and `ajapros/stm-cli` (stm-cli). Clone the repositories you work with; the house rules below assume you can search them.
 - **Platform:** Java **25**, Spring Boot **4.1**, Jackson **3** (`tools.jackson.*` packages in chenile-core; annotations stay `com.fasterxml.jackson.annotation`).
 - **Versions:**
-  - **2.1.35** is tagged (framework 2026-10-27).
-  - **2.1.36** is in development.
+  - **2.1.37** is the latest published release (on Maven Central; JGen 2.5.3 and stm-cli 1.0.2 build on it).
+  - **2.1.38** is in development.
   - **JGen** (2.5.x, Maven group `org.chenile.jgen`) and **stm-cli** (1.0.x) have their own release lines, built only against released Chenile.
   - Release notes: https://chenile.org/release-notes/ and https://jgen.chenile.org/releases/.
 - **Verify specifics** against a running server: `GET /info` and `GET /service-info/{service}`.
@@ -43,7 +42,7 @@ Related skills:
    - **utils:**
      - `IDGenerator`, `TypedIdGenerator`;
      - `EntityStore`, `ChenileEntity`, `BaseEntity`, `ExtendedStateEntity`;
-     - `TenantSpecificResourceLoader`, `TenantRouter`, `HeadersAwareContext`;
+     - `TenantSpecificResourceLoader`, `TenantRouter` (routes on `x-chenile-tenant-id` from 2.1.38; legacy `x-chenile-tenant` only when the standard header is absent), `HeadersAwareContext`;
      - `StrSubstitutor`;
      - `CsvReader`, `JsonReader`, `LineIterable`, `Looper`;
      - `RegionToTrajectoryConverter`;
@@ -114,6 +113,16 @@ Related skills:
    - **Keep nesting shallow.** No more than two levels of nested conditionals or loops. Use guard clauses and early returns (or throw the right `ErrorNumException` subclass) to keep the happy path flat.
    - **Keep the trace short.** A reader should get from an operation's entry point (the controller method or service definition) to its business logic in at most two hops through hand-written code. The interceptor pipeline and the wiring JGen generates don't count: keeping governance out of that trace is the point of Chenile.
    - **Leave generated scaffolding alone.** These rules apply to the code you write. Don't restructure JGen output to satisfy them; if a blueprint's shape looks wrong, raise it as a blueprint change instead.
+11. **Express multi-mode and multi-step flows with OWIZ, not a growing class.** When an entry point chooses between several modes (a CLI, a batch job, an admin tool) or runs a sequence of steps, don't keep adding `if` branches and private methods to one class. Use Chenile's OWIZ, as JGen does for generation (`jgen-base` `processors.xml`) and for its CLI (`jgen-cli` `cli-processors.xml`; see the chenile-jgen skill):
+   - **Entry point stays thin.** It parses input into a separate options/contract object (e.g. a Picocli mixin) and hands a fresh per-invocation context to an OWIZ executor (`XmlOrchConfigurator` + `OrchExecutorImpl`, with a bean factory that maps kebab-case XML elements to classes).
+   - **The flow is in XML:** a `Router` subclass picks one route, preserving the documented precedence; multi-step routes are `Chain`s; a single-step route attaches its command directly.
+   - **Commands are small and stateless** (`Command<Context>`), one responsibility each; all invocation state lives in the context, which creates expensive or process-owned resources lazily (and never closes `System.in`).
+   - **Validate before writing:** order the chain so checks run before anything touches the disk; use the chain's stop hook (`shouldStopChain`) for graceful exits, and let exceptions propagate.
+   - **Shared rules in one class** that the commands call (rule 7 still applies: no helper class for a single caller).
+   - **Cucumber scenarios drive the flow** (rule 1): precedence, validation before writes, and each mode end to end.
+   - **A contributor doc** (`docs/<flow>-orchestration.md`) lists the routes and responsibilities.
+
+   This is a framework mechanism, like the extension points in rule 10, so it is not a new layer under rule 8. A one-mode, one-step program doesn't need it.
 
 ## 1. Model
 
@@ -219,7 +228,9 @@ All three return `GenericResponse<StateEntityServiceResponse<T>>`:
 
 **Endpoint:** `POST /q/{name}`. `name` is the external name, e.g. `students`, not the id `Student.getAll`. With MCP the path is `/mcp/q/{name}`.
 
-**Request (`SearchRequest`):** `pageNum` (1), `numRowsInPage` (10), `filters` (arrays for contains-queries), `sortCriteria[{name, ascendingOrder}]`, `fields`, `systemFilters`, `customVariables`, `cannedReportName`, `saveChangesToCannedReport`, `publishCannedReportToEveryone`, `hiddenColumns`, `isOrOperation`, `countOnly`, `toDoList`.
+**Request (`SearchRequest`):** `pageNum` (1), `numRowsInPage` (10), `filters` (arrays for contains-queries), `sortCriteria[{name, ascendingOrder}]`, `fields`, `customVariables`, `cannedReportName`, `saveChangesToCannedReport`, `publishCannedReportToEveryone`, `hiddenColumns`, `isOrOperation`, `countOnly`, `toDoList`. `systemFilters` are server-only from 2.1.37 (ignored in client JSON; set by interceptors such as `queryUserFilterInterceptor`, which adds `authIds`).
+
+**Rules a client must follow (2.1.37):** sort only on columns the definition marks `sortable: true` (others → 400 `Q724`); filters on non-`filterable` columns are ignored; `customVariables` cannot replace system filters or the to-do state filter. Canned reports and downloads exist only as request/response fields; nothing implements them yet.
 
 **Response (`SearchResponse`):**
 - Paging: `numRowsReturned`, `currentPage`, `maxPages`, `numRowsInPage`, `startRow`, `endRow`, `maxRows`, `pagination`.
@@ -283,6 +294,8 @@ UI: build grids and filters from `columnMetadata`; put row actions from `allowed
 **Registry and proxies**
 - `proxyBuilder.buildProxy(Iface.class, "svc", headerCopier)`; `ProxyTypeRouter` sends calls local or remote; client processors are configurable per service and per operation.
 - `registerInServiceRegistry=false` hides one service; `chenile.service.registry.read-only=true` makes a deployable a consumer only.
+- `ProxyMode`: `COMPUTE_DYNAMICALLY` (default: in process if the target is in this mini-monolith, else HTTP); `LOCAL` also serves a batch deployable that packages its own headless, unregistered copy of a service and calls it in process (the definition is still read from the registry, so some deployment must register it); `REMOTE` mostly for tests. `buildProxy(..., proxyMode, baseUrl)`: a null `baseUrl` uses the registry's.
+- **Policies in the registry (2.1.38):** `ChenileRemoteServiceDefinition.policies` / `ChenileRemoteOperationDefinition.policies` carry the attribute maps of every `@ChenileAnnotation` annotation (e.g. `SecurityConfig`), keyed by simple name, in a fixed sorted JSON form (`PolicyAttributes`); part of the fingerprint; `@ChenilePolymorph` stays in `variants`; new JSON column `policies` on `service_definition`/`operation_definition`. Visible to all registry readers: never put secrets in annotation attributes. Edge enforcement from the registry is not implemented (ADR 0001 in chenile-service-registry).
 
 **Testing**
 - One Gherkin feature runs over MockMvc (cucumber-utils) and REST Assured (it-cucumber-utils). See house rule 1.
@@ -307,7 +320,6 @@ UI: build grids and filters from `columnMetadata`; put row actions from `allowed
 - **2.1.36 (in development):**
   - stm-cli moved out of workflow-utils into `ajapros/stm-cli`; `CLIHelper`/`CLIParams` stay.
   - JGen work since 2.1.35 ships as JGen 2.5.1.
-  - **Tenants in background threads:** chenile-core `org.chenile.core.tenant.TenantSupplier` (which tenants a background job visits; default `chenile.tenants`, else multi-datasource-utils' tenants, else none) and `TenantScope.run(tenant, work)` (sets the `ContextContainer` tenant and pins it on the thread); multi-datasource-utils' `TenantRoutingDataSource` routes by the pinned tenant first. `ValidateCopyHeaders`/`PopulateContextContainer` restore the caller's context after a call instead of clearing it.
   - **Unified event model:** new `chenile-trigger` (chenile-core); `chenile-scheduler` rebuilt on `SchedulerDefinition` + `ChenileScheduler` (launchers, `SchedulerInfo`, execution store removed; clustered Spring Boot Quartz); new `chenile-scheduler-db`; `chenile-filewatch` fires through `TriggerService`; process management drops `trigger-api`, `crontab-api`, `crontab-service` (admin API `/schedules`). ADR: chenile-others `docs/adr/0001-unified-chenile-events-and-scheduling.md`.
   - A **chenile-validation** framework is proposed (chenile-core `docs/adr/0001-chenile-validation.md`):
     - Jakarta Bean Validation plus external schemas;
@@ -318,6 +330,9 @@ UI: build grids and filters from `columnMetadata`; put row actions from `allowed
     - `runtimeEditable` fields.
 
     It is not implemented yet; check the ADR before relying on it.
+
+- **2.1.37 (released):** security and correctness fixes: query sort columns must be `sortable` (`Q724`) and `systemFilters` are server-only; cconfig DB override order and `__GLOBAL__` rows; auth starter tenant enforcement (`chenileRequestSecurityContextFilter`); `createdBy`/`tenant` kept on update; health check reads `x-chenile-trajectory-id`; `RegionToTrajectoryConverter` fixed.
+- **2.1.38 (in development):** `chenile-query-composer` (moved from chenile-graphql; see the chenile-query-workflow-blueprints skill; also listed under chenile-query-workflow-blueprints in the architecture module map); `@ChenileAnnotation` policies published to the service registry; `TenantRouter` reads `x-chenile-tenant-id`. Release notes: chenile.org/release-notes/2.1.38/.
 
 ## 11. UI checklist
 
@@ -330,4 +345,3 @@ UI: build grids and filters from `columnMetadata`; put row actions from `allowed
 7. Admin: `/info`, `/service-info`, `/health-check/{svc}Service`, `/serviceregistry`.
 8. Brand: bg `#0d0d0d`, accent `#f89038`, gradient `#e0801e→#ffab52`; Sora, Josefin Sans, JetBrains Mono.
 9. CORS: proxy via the dev server, or configure it on the gateway.
-
