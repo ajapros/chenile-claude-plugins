@@ -48,6 +48,17 @@ jgen -f <folder>/input-file.json              # generate (output defaults to ./o
 jgen -e acme -g <blueprint> -o <folder>       # (2.5.4) write config acme first, then the sample built from it
 ```
 
+**Check `jgen --version` first.** This skill describes 2.5.4 (in development). The released 2.5.3, which Homebrew installs, differs:
+- `-g <blueprint> -o <file>` writes one sample input **file**, not a folder;
+- `-e <name>` writes `./config/<name>.json`, and `-c` takes that path; there is no `~/.jgen/configs`;
+- run it as `jgen -c config/<name>.json -f <input>.json`.
+
+**Known problems of 2.5.3 output on Chenile 2.1.37:**
+- The application does not start with `workflow-info` on the classpath or with the generated `*StateEntityInfoController`
+  ("Chenile operations require exactly one HTTP method"): remove both.
+- `chenile.base.url` must be added to the application's settings.
+- The generated tests of workflow services (duplicate `chenile:` key) and query services (no `query.datasources`) do not start.
+
 Prefer `-g` then `-f` over guessing fields. `-o` is a **folder** and is **required** with `-g` (2.5.4). Running `jgen` with no mode option is interactive.
 
 **CLI options:**
