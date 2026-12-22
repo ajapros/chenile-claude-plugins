@@ -13,7 +13,7 @@ description: "How the Chenile framework is built: the 11 repositories and their 
    - `chenile-core`. Modules: stm, chenile-base, owiz, chenile-core, chenile-http, cucumber-utils, utils, jpa-utils, multi-datasource-utils, chenile-mcp, chenile-admin-ui.
 3. **Application blueprints**
    - `chenile-query-workflow-blueprints`. Modules: query-api, chenile-query-service, chenile-query-controller, query-mcp, workflow-api, workflow-service, workflow-info, workflow-mcp, workflow-utils, cucumber-workflow-utils, stm-generate-puml.
-   - `chenile-process-management`. Modules: process-api, chenile-outbox, trigger-api, trigger-service, crontab-api, crontab-service, process-service, process-delegate, the jdbc/q-based/invm starters, process-admin-server, process-ui (see the chenile-process-management skill).
+   - `chenile-process-management`. Modules: process-api, chenile-outbox, trigger-service, process-service, process-delegate, the jdbc/q-based/invm starters, process-admin-server, process-ui (see the chenile-process-management skill).
 4. **Integration**
    - `chenile-service-registry`
    - `chenile-proxies`
